@@ -33,6 +33,7 @@
 use futures::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, Semaphore};
@@ -64,7 +65,10 @@ struct RateLimiter {
 
 impl RateLimiter {
     fn new(interval: Duration) -> Self {
-        Self { interval, next_slot: Mutex::new(Instant::now()) }
+        Self {
+            interval,
+            next_slot: Mutex::new(Instant::now()),
+        }
     }
 
     async fn wait_turn(&self) {
@@ -221,21 +225,40 @@ async fn rpc_call<T: for<'de> Deserialize<'de>>(
     if let Some(err) = parsed.error {
         return Err(format!("RPC error {}: {}", err.code, err.message).into());
     }
-    parsed.result.ok_or_else(|| "RPC response missing result field".into())
+    parsed
+        .result
+        .ok_or_else(|| "RPC response missing result field".into())
 }
 
 /// Pre- and post-transaction balance for a vault, matched by comparing its
 /// address against the transaction's full account key list (static keys
 /// plus any address-lookup-table-loaded keys).
-fn vault_balance_delta(meta: &TxMeta, all_keys: &[String], vault_address: &str) -> Option<(f64, f64)> {
+fn vault_balance_delta(
+    meta: &TxMeta,
+    all_keys: &[String],
+    vault_address: &str,
+) -> Option<(f64, f64)> {
     let idx = all_keys.iter().position(|k| k == vault_address)? as u32;
-    let pre = meta.pre_token_balances.iter().find(|b| b.account_index == idx)?.ui_token_amount.ui_amount?;
-    let post = meta.post_token_balances.iter().find(|b| b.account_index == idx)?.ui_token_amount.ui_amount?;
+    let pre = meta
+        .pre_token_balances
+        .iter()
+        .find(|b| b.account_index == idx)?
+        .ui_token_amount
+        .ui_amount?;
+    let post = meta
+        .post_token_balances
+        .iter()
+        .find(|b| b.account_index == idx)?
+        .ui_token_amount
+        .ui_amount?;
     Some((pre, post))
 }
 
 async fn try_get_block_time(client: &reqwest::Client, rpc_url: &str, slot: u64) -> Option<i64> {
-    rpc_call::<Option<i64>>(client, rpc_url, "getBlockTime", json!([slot])).await.ok().flatten()
+    rpc_call::<Option<i64>>(client, rpc_url, "getBlockTime", json!([slot]))
+        .await
+        .ok()
+        .flatten()
 }
 
 async fn try_get_block_signatures(
@@ -252,7 +275,9 @@ async fn try_get_block_signatures(
             "rewards": false
         }
     ]);
-    let block = rpc_call::<Option<BlockSignatures>>(client, rpc_url, "getBlock", params).await.ok()??;
+    let block = rpc_call::<Option<BlockSignatures>>(client, rpc_url, "getBlock", params)
+        .await
+        .ok()??;
     if block.signatures.is_empty() {
         None
     } else {
@@ -264,12 +289,18 @@ async fn try_get_transaction(
     client: &reqwest::Client,
     rpc_url: &str,
     signature: &str,
-) -> Option<TransactionResult> {
+) -> Result<Option<TransactionResult>, &'static str> {
     let params = json!([
         signature,
         { "encoding": "jsonParsed", "maxSupportedTransactionVersion": 0 }
     ]);
-    rpc_call::<Option<TransactionResult>>(client, rpc_url, "getTransaction", params).await.ok().flatten()
+    rpc_call::<Option<TransactionResult>>(client, rpc_url, "getTransaction", params)
+        .await
+        .map_err(|error| match error.downcast_ref::<reqwest::Error>() {
+            Some(error) if error.is_decode() => "response_decode_error",
+            Some(_) => "transport_error",
+            None => "rpc_or_response_error",
+        })
 }
 
 /// Fallback slot duration, used to locate the first calibration slot.
@@ -287,8 +318,8 @@ async fn find_slot_for_timestamp(
     slot_seconds: f64,
     max_corrections: usize,
 ) -> u64 {
-    let mut estimate = anchor_slot as i64
-        + ((target_time - anchor_time) as f64 / slot_seconds) as i64;
+    let mut estimate =
+        anchor_slot as i64 + ((target_time - anchor_time) as f64 / slot_seconds) as i64;
     estimate = estimate.max(1);
 
     for _ in 0..max_corrections {
@@ -300,7 +331,9 @@ async fn find_slot_for_timestamp(
                 break;
             }
         }
-        let Some((slot, actual_time)) = probed else { break };
+        let Some((slot, actual_time)) = probed else {
+            break;
+        };
         let diff = actual_time - target_time;
         if diff.abs() < 30 {
             return slot;
@@ -326,36 +359,53 @@ async fn find_slot_for_timestamp(
 /// types - without needing to decode the CLMM pool's `sqrtPriceX64` state
 /// (which, being current-only, can't be read historically through plain
 /// RPC anyway).
-fn extract_snapshot_from_tx(tx: &TransactionResult, pool: &PoolConfig) -> Option<ReserveSnapshot> {
-    let block_time = tx.block_time?;
-    let meta = tx.meta.as_ref()?;
+fn extract_snapshot_from_tx(
+    tx: &TransactionResult,
+    pool: &PoolConfig,
+) -> Result<ReserveSnapshot, &'static str> {
+    let block_time = tx.block_time.ok_or("missing_block_time")?;
+    let meta = tx.meta.as_ref().ok_or("missing_transaction_metadata")?;
 
-    let mut all_keys: Vec<String> =
-        tx.transaction.message.account_keys.iter().map(|k| k.pubkey.clone()).collect();
+    let mut all_keys: Vec<String> = tx
+        .transaction
+        .message
+        .account_keys
+        .iter()
+        .map(|k| k.pubkey.clone())
+        .collect();
     if let Some(loaded) = &meta.loaded_addresses {
         all_keys.extend(loaded.writable.iter().cloned());
         all_keys.extend(loaded.readonly.iter().cloned());
     }
 
-    let (base_pre, base_post) = vault_balance_delta(meta, &all_keys, pool.base_vault)?;
-    let (quote_pre, quote_post) = vault_balance_delta(meta, &all_keys, pool.quote_vault)?;
+    let (base_pre, base_post) = vault_balance_delta(meta, &all_keys, pool.base_vault)
+        .ok_or("missing_base_vault_balance")?;
+    let (quote_pre, quote_post) = vault_balance_delta(meta, &all_keys, pool.quote_vault)
+        .ok_or("missing_quote_vault_balance")?;
 
     let base_delta = (base_post - base_pre).abs();
     let quote_delta = (quote_post - quote_pre).abs();
     if base_delta <= 0.0 || quote_delta <= 0.0 {
         // Vault was referenced (e.g. a routing hop) but didn't actually
         // trade against this pool in this transaction.
-        return None;
+        return Err("zero_vault_balance_delta");
     }
 
-    Some(ReserveSnapshot { timestamp: block_time, price: quote_delta / base_delta })
+    Ok(ReserveSnapshot {
+        timestamp: block_time,
+        price: quote_delta / base_delta,
+    })
 }
 
 /// Find a signature to anchor a `before`-scoped `getSignaturesForAddress`
 /// call, by locating any signature in a block near `start_slot` (probing a
 /// handful of nearby slots in case of skips - a signatures-only block fetch
 /// is cheap, so this is a light preamble to the real lookup below).
-async fn find_seed_signature(client: &reqwest::Client, rpc_url: &str, start_slot: u64) -> Option<String> {
+async fn find_seed_signature(
+    client: &reqwest::Client,
+    rpc_url: &str,
+    start_slot: u64,
+) -> Option<String> {
     const MAX_OFFSET: i64 = 20;
     let candidates = std::iter::once(0i64).chain((1..=MAX_OFFSET).flat_map(|o| [o, -o]));
     for offset in candidates {
@@ -377,7 +427,11 @@ enum ReserveLookupOutcome {
     NoSeed,
     SignatureLookupFailed,
     NoSignatures,
-    NoUsableTransactions,
+    NoUsableTransactions {
+        rpc_failures: HashMap<&'static str, usize>,
+        not_found: usize,
+        rejected: HashMap<&'static str, usize>,
+    },
 }
 
 /// Resolve a reserve snapshot near `start_slot`: anchor a seed signature at
@@ -408,23 +462,45 @@ async fn find_reserve_near_slot(
     };
 
     let params = json!([pool.base_vault, { "before": seed, "limit": CANDIDATE_LIMIT }]);
-    let candidates: Vec<SignatureInfo> = match rpc_call(client, rpc_url, "getSignaturesForAddress", params).await {
-        Ok(candidates) => candidates,
-        Err(_) => return ReserveLookupOutcome::SignatureLookupFailed,
-    };
+    let candidates: Vec<SignatureInfo> =
+        match rpc_call(client, rpc_url, "getSignaturesForAddress", params).await {
+            Ok(candidates) => candidates,
+            Err(_) => return ReserveLookupOutcome::SignatureLookupFailed,
+        };
     if candidates.is_empty() {
         return ReserveLookupOutcome::NoSignatures;
     }
 
-    let mut snapshots: Vec<ReserveSnapshot> = stream::iter(candidates)
-        .map(|candidate| async move { try_get_transaction(client, rpc_url, &candidate.signature).await })
-        .buffer_unordered(CANDIDATE_LIMIT as usize)
-        .filter_map(|tx| async move { tx.and_then(|tx| extract_snapshot_from_tx(&tx, pool)) })
-        .collect()
-        .await;
+    let transaction_results: Vec<Result<Option<TransactionResult>, &'static str>> =
+        stream::iter(candidates)
+            .map(|candidate| async move {
+                try_get_transaction(client, rpc_url, &candidate.signature).await
+            })
+            .buffer_unordered(CANDIDATE_LIMIT as usize)
+            .collect()
+            .await;
+
+    let mut snapshots = Vec::new();
+    let mut rpc_failures = HashMap::new();
+    let mut not_found = 0;
+    let mut rejected = HashMap::new();
+    for result in transaction_results {
+        match result {
+            Ok(Some(tx)) => match extract_snapshot_from_tx(&tx, pool) {
+                Ok(snapshot) => snapshots.push(snapshot),
+                Err(reason) => *rejected.entry(reason).or_insert(0) += 1,
+            },
+            Ok(None) => not_found += 1,
+            Err(category) => *rpc_failures.entry(category).or_insert(0) += 1,
+        }
+    }
 
     if snapshots.is_empty() {
-        return ReserveLookupOutcome::NoUsableTransactions;
+        return ReserveLookupOutcome::NoUsableTransactions {
+            rpc_failures,
+            not_found,
+            rejected,
+        };
     }
     snapshots.sort_by(|a, b| a.price.total_cmp(&b.price));
     ReserveLookupOutcome::Snapshot(snapshots[snapshots.len() / 2])
@@ -441,7 +517,9 @@ pub async fn fetch_reserve_history(
 ) -> Result<Vec<ReserveSnapshot>, Box<dyn std::error::Error>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let current_slot: u64 = rpc_call(client, rpc_url, "getSlot", json!([])).await?;
-    let current_time = try_get_block_time(client, rpc_url, current_slot).await.unwrap_or(now);
+    let current_time = try_get_block_time(client, rpc_url, current_slot)
+        .await
+        .unwrap_or(now);
 
     let interval_seconds = interval_hours * 3_600;
     let lookback_seconds = lookback_days * 86_400;
@@ -509,20 +587,34 @@ pub async fn fetch_reserve_history(
     let mut no_seed = 0;
     let mut signature_lookup_failed = 0;
     let mut no_signatures = 0;
-    let mut no_usable_transactions = 0;
+    let mut transaction_rpc_failures = HashMap::new();
+    let mut missing_transactions = 0;
+    let mut rejected_transactions = HashMap::new();
     for outcome in outcomes {
         match outcome {
             ReserveLookupOutcome::Snapshot(snapshot) => snapshots.push(snapshot),
             ReserveLookupOutcome::NoSeed => no_seed += 1,
             ReserveLookupOutcome::SignatureLookupFailed => signature_lookup_failed += 1,
             ReserveLookupOutcome::NoSignatures => no_signatures += 1,
-            ReserveLookupOutcome::NoUsableTransactions => no_usable_transactions += 1,
+            ReserveLookupOutcome::NoUsableTransactions {
+                rpc_failures,
+                not_found,
+                rejected,
+            } => {
+                for (category, count) in rpc_failures {
+                    *transaction_rpc_failures.entry(category).or_insert(0) += count;
+                }
+                missing_transactions += not_found;
+                for (reason, count) in rejected {
+                    *rejected_transactions.entry(reason).or_insert(0) += count;
+                }
+            }
         }
     }
 
     if snapshots.len() != targets.len() {
         eprintln!(
-            "reserve history incomplete: pool={} days={} samples={}/{} no_seed={} signature_lookup_failed={} no_signatures={} no_usable_transactions={}",
+            "reserve history incomplete: pool={} days={} samples={}/{} no_seed={} signature_lookup_failed={} no_signatures={} transaction_rpc_failures={:?} transactions_not_found={} transaction_rejections={:?}",
             pool.id,
             lookback_days,
             snapshots.len(),
@@ -530,7 +622,9 @@ pub async fn fetch_reserve_history(
             no_seed,
             signature_lookup_failed,
             no_signatures,
-            no_usable_transactions,
+            transaction_rpc_failures,
+            missing_transactions,
+            rejected_transactions,
         );
     }
 
