@@ -18,16 +18,7 @@ export interface IlSeriesResponse {
 }
 
 const API_BASE = import.meta.env.PUBLIC_API_BASE ?? "http://localhost:3001";
-const CACHE_PREFIX = "raydium-il-series:v1:";
-// Keep a saved chart available across sessions; refresh it in the background
-// so a returning user doesn't wait on the full historical RPC pull.
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const inFlight = new Map<string, Promise<IlSeriesResponse>>();
-
-interface CachedIlSeries {
-  savedAt: number;
-  data: IlSeriesResponse;
-}
 
 function isIlSeriesResponse(value: unknown): value is IlSeriesResponse {
   if (typeof value !== "object" || value === null) return false;
@@ -52,45 +43,12 @@ function isIlSeriesResponse(value: unknown): value is IlSeriesResponse {
   );
 }
 
-function cacheKey(poolId: string, days: number, depositUsd?: number) {
-  return `${CACHE_PREFIX}${poolId}:${days}:${depositUsd ?? "default"}`;
-}
-
-function readCachedSeries(key: string): IlSeriesResponse | undefined {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return;
-    const cached = JSON.parse(raw) as Partial<CachedIlSeries>;
-    if (
-      typeof cached.savedAt !== "number" ||
-      Date.now() - cached.savedAt > CACHE_TTL_MS ||
-      !isIlSeriesResponse(cached.data)
-    ) {
-      localStorage.removeItem(key);
-      return;
-    }
-    return cached.data;
-  } catch {
-    return;
-  }
-}
-
-function saveCachedSeries(key: string, data: IlSeriesResponse) {
-  try {
-    localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), data }));
-  } catch {
-    // Storage may be unavailable or full; the network response still works.
-  }
-}
-
 export async function fetchIlSeries(
   poolId: string,
   days: 7 | 30 | 90,
-  depositUsd?: number,
-  onRefresh?: (data: IlSeriesResponse) => void
+  depositUsd?: number
 ): Promise<IlSeriesResponse> {
-  const key = cacheKey(poolId, days, depositUsd);
-  const cached = readCachedSeries(key);
+  const key = `${API_BASE}:${poolId}:${days}:${depositUsd ?? "default"}`;
 
   const url = new URL("/api/il-series", API_BASE);
   url.searchParams.set("pool", poolId);
@@ -113,7 +71,9 @@ export async function fetchIlSeries(
       if (!isIlSeriesResponse(data)) {
         throw new Error("Invalid IL series response from API.");
       }
-      saveCachedSeries(key, data);
+      if (data.poolId !== poolId || data.depositUsd !== (depositUsd ?? 10_000)) {
+        throw new Error("API returned chart data for a different pool or deposit.");
+      }
       return data;
     })();
     inFlight.set(key, request);
@@ -121,9 +81,5 @@ export async function fetchIlSeries(
     return request;
   };
 
-  if (cached) {
-    void refresh().then((data) => onRefresh?.(data)).catch(() => {});
-    return cached;
-  }
   return refresh();
 }

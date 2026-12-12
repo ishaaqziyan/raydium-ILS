@@ -182,19 +182,17 @@ import BaseLayout from "../layouts/BaseLayout.astro";
       setStatus("Fetching real on-chain history from Helius: first run for a range can take a few minutes…");
 
       try {
-        const data = await fetchIlSeries(poolId, days, depositUsd, (refreshed) => {
-          if (runId !== activeRun) return;
-          renderIlChart(chartCanvas, refreshed.points);
-          renderSummary(refreshed);
-          setStatus("Chart refreshed with current on-chain history.");
-        });
+        const data = await fetchIlSeries(poolId, days, depositUsd);
+        if (runId !== activeRun) return;
         renderIlChart(chartCanvas, data.points);
         renderSummary(data);
         setStatus(`Loaded ${data.points.length} snapshots.`);
       } catch (err) {
-        setStatus(err instanceof Error ? err.message : "Failed to load IL series.");
+        if (runId === activeRun) {
+          setStatus(err instanceof Error ? err.message : "Failed to load IL series.");
+        }
       } finally {
-        setLoading(false);
+        if (runId === activeRun) setLoading(false);
       }
     }
 
