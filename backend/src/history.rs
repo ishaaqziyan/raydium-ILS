@@ -270,7 +270,7 @@ async fn try_get_block_signatures(
         slot,
         {
             "encoding": "json",
-            "maxSupportedTransactionVersion": 0,
+            "maxSupportedTransactionVersion": 1,
             "transactionDetails": "signatures",
             "rewards": false
         }
@@ -292,7 +292,7 @@ async fn try_get_transaction(
 ) -> Result<Option<TransactionResult>, String> {
     let params = json!([
         signature,
-        { "encoding": "jsonParsed", "maxSupportedTransactionVersion": 0 }
+        { "encoding": "jsonParsed", "maxSupportedTransactionVersion": 1 }
     ]);
     rpc_call::<Option<TransactionResult>>(client, rpc_url, "getTransaction", params)
         .await
