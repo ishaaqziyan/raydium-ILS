@@ -289,7 +289,7 @@ async fn try_get_transaction(
     client: &reqwest::Client,
     rpc_url: &str,
     signature: &str,
-) -> Result<Option<TransactionResult>, &'static str> {
+) -> Result<Option<TransactionResult>, String> {
     let params = json!([
         signature,
         { "encoding": "jsonParsed", "maxSupportedTransactionVersion": 0 }
@@ -297,9 +297,21 @@ async fn try_get_transaction(
     rpc_call::<Option<TransactionResult>>(client, rpc_url, "getTransaction", params)
         .await
         .map_err(|error| match error.downcast_ref::<reqwest::Error>() {
-            Some(error) if error.is_decode() => "response_decode_error",
-            Some(_) => "transport_error",
-            None => "rpc_or_response_error",
+            Some(error) if error.is_decode() => "response_decode_error".to_string(),
+            Some(_) => "transport_error".to_string(),
+            None => {
+                let message = error.to_string();
+                if let Some(code) = message
+                    .strip_prefix("RPC error ")
+                    .and_then(|details| details.split(':').next())
+                {
+                    format!("rpc_error_code_{code}")
+                } else if message.contains("missing result field") {
+                    "missing_result".to_string()
+                } else {
+                    "rpc_or_response_error".to_string()
+                }
+            }
         })
 }
 
@@ -428,7 +440,7 @@ enum ReserveLookupOutcome {
     SignatureLookupFailed,
     NoSignatures,
     NoUsableTransactions {
-        rpc_failures: HashMap<&'static str, usize>,
+        rpc_failures: HashMap<String, usize>,
         not_found: usize,
         rejected: HashMap<&'static str, usize>,
     },
@@ -471,7 +483,7 @@ async fn find_reserve_near_slot(
         return ReserveLookupOutcome::NoSignatures;
     }
 
-    let transaction_results: Vec<Result<Option<TransactionResult>, &'static str>> =
+    let transaction_results: Vec<Result<Option<TransactionResult>, String>> =
         stream::iter(candidates)
             .map(|candidate| async move {
                 try_get_transaction(client, rpc_url, &candidate.signature).await
@@ -481,7 +493,7 @@ async fn find_reserve_near_slot(
             .await;
 
     let mut snapshots = Vec::new();
-    let mut rpc_failures = HashMap::new();
+    let mut rpc_failures: HashMap<String, usize> = HashMap::new();
     let mut not_found = 0;
     let mut rejected = HashMap::new();
     for result in transaction_results {
@@ -587,7 +599,7 @@ pub async fn fetch_reserve_history(
     let mut no_seed = 0;
     let mut signature_lookup_failed = 0;
     let mut no_signatures = 0;
-    let mut transaction_rpc_failures = HashMap::new();
+    let mut transaction_rpc_failures: HashMap<String, usize> = HashMap::new();
     let mut missing_transactions = 0;
     let mut rejected_transactions = HashMap::new();
     for outcome in outcomes {
