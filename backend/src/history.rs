@@ -372,6 +372,14 @@ async fn find_seed_signature(client: &reqwest::Client, rpc_url: &str, start_slot
     None
 }
 
+enum ReserveLookupOutcome {
+    Snapshot(ReserveSnapshot),
+    NoSeed,
+    SignatureLookupFailed,
+    NoSignatures,
+    NoUsableTransactions,
+}
+
 /// Resolve a reserve snapshot near `start_slot`: anchor a seed signature at
 /// that slot, then walk `getSignaturesForAddress` on the vault (Helius's own
 /// account index) backward from there, and take the *median* executed
@@ -392,14 +400,21 @@ async fn find_reserve_near_slot(
     rpc_url: &str,
     pool: &PoolConfig,
     start_slot: u64,
-) -> Option<ReserveSnapshot> {
+) -> ReserveLookupOutcome {
     const CANDIDATE_LIMIT: u32 = 4;
 
-    let seed = find_seed_signature(client, rpc_url, start_slot).await?;
+    let Some(seed) = find_seed_signature(client, rpc_url, start_slot).await else {
+        return ReserveLookupOutcome::NoSeed;
+    };
 
     let params = json!([pool.base_vault, { "before": seed, "limit": CANDIDATE_LIMIT }]);
-    let candidates: Vec<SignatureInfo> =
-        rpc_call(client, rpc_url, "getSignaturesForAddress", params).await.ok()?;
+    let candidates: Vec<SignatureInfo> = match rpc_call(client, rpc_url, "getSignaturesForAddress", params).await {
+        Ok(candidates) => candidates,
+        Err(_) => return ReserveLookupOutcome::SignatureLookupFailed,
+    };
+    if candidates.is_empty() {
+        return ReserveLookupOutcome::NoSignatures;
+    }
 
     let mut snapshots: Vec<ReserveSnapshot> = stream::iter(candidates)
         .map(|candidate| async move { try_get_transaction(client, rpc_url, &candidate.signature).await })
@@ -409,10 +424,10 @@ async fn find_reserve_near_slot(
         .await;
 
     if snapshots.is_empty() {
-        return None;
+        return ReserveLookupOutcome::NoUsableTransactions;
     }
     snapshots.sort_by(|a, b| a.price.total_cmp(&b.price));
-    Some(snapshots[snapshots.len() / 2])
+    ReserveLookupOutcome::Snapshot(snapshots[snapshots.len() / 2])
 }
 
 /// Pull a sampled reserve/price history for `pool` over the last
@@ -472,7 +487,7 @@ pub async fn fetch_reserve_history(
     // is what actually bounds in-flight Helius requests.
     const CONCURRENCY: usize = 16;
 
-    let mut snapshots: Vec<ReserveSnapshot> = stream::iter(targets)
+    let outcomes: Vec<ReserveLookupOutcome> = stream::iter(targets.iter().copied())
         .map(|target_time| async move {
             let slot = find_slot_for_timestamp(
                 client,
@@ -487,9 +502,37 @@ pub async fn fetch_reserve_history(
             find_reserve_near_slot(client, rpc_url, pool, slot).await
         })
         .buffer_unordered(CONCURRENCY)
-        .filter_map(|snap| async move { snap })
         .collect()
         .await;
+
+    let mut snapshots = Vec::new();
+    let mut no_seed = 0;
+    let mut signature_lookup_failed = 0;
+    let mut no_signatures = 0;
+    let mut no_usable_transactions = 0;
+    for outcome in outcomes {
+        match outcome {
+            ReserveLookupOutcome::Snapshot(snapshot) => snapshots.push(snapshot),
+            ReserveLookupOutcome::NoSeed => no_seed += 1,
+            ReserveLookupOutcome::SignatureLookupFailed => signature_lookup_failed += 1,
+            ReserveLookupOutcome::NoSignatures => no_signatures += 1,
+            ReserveLookupOutcome::NoUsableTransactions => no_usable_transactions += 1,
+        }
+    }
+
+    if snapshots.len() != targets.len() {
+        eprintln!(
+            "reserve history incomplete: pool={} days={} samples={}/{} no_seed={} signature_lookup_failed={} no_signatures={} no_usable_transactions={}",
+            pool.id,
+            lookback_days,
+            snapshots.len(),
+            targets.len(),
+            no_seed,
+            signature_lookup_failed,
+            no_signatures,
+            no_usable_transactions,
+        );
+    }
 
     snapshots.sort_by_key(|s| s.timestamp);
     snapshots.dedup_by_key(|s| s.timestamp);

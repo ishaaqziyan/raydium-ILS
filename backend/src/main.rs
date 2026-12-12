@@ -106,6 +106,9 @@ async fn get_il_series(
             .await
             .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("history fetch failed: {e}")))?;
             let fetched = Arc::new(fetched);
+            if fetched.is_empty() {
+                return Err(ApiError(StatusCode::BAD_GATEWAY, "no reserve history found for this range".into()));
+            }
             state
                 .history_cache
                 .lock()
