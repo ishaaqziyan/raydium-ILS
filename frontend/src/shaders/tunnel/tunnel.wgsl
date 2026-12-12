@@ -1,4 +1,4 @@
-// shadertown shared prelude — prepended to every shader at build time.
+// shadertown shared prelude - prepended to every shader at build time.
 // One uniform block is the whole ABI: every shader reads the same struct,
 // so the runtime can swap shaders without changing a binding.
 
@@ -74,8 +74,8 @@ fn st_pixelSize(pixels : f32) -> f32 {
 // --- quality ---------------------------------------------------------------
 // The runtime draws Low at a device pixel ratio of 1, which is most of the
 // saving. These are how a shader halves its own work per pixel as well, so
-// that the shaders whose cost is a loop — a march, a fan of rays, a spiral of
-// taps — cost half on Low and not merely a quarter of the pixels.
+// that the shaders whose cost is a loop - a march, a fan of rays, a spiral of
+// taps - cost half on Low and not merely a quarter of the pixels.
 
 // Whether the runtime asked for the cheaper picture.
 fn st_low() -> bool {
@@ -176,7 +176,7 @@ fn st_fbm3(p : vec3f, octaves : i32) -> f32 {
   return value;
 }
 
-// Ridged noise — sharp crests instead of soft hills.
+// Ridged noise - sharp crests instead of soft hills.
 fn st_ridge2(p : vec2f, octaves : i32) -> f32 {
   var value = 0.0;
   var amplitude = 0.5;
@@ -201,7 +201,7 @@ fn st_palette(t : f32) -> vec3f {
   return mix(low, params.colorC.rgb, smoothstep(0.5, 1.0, x));
 }
 
-// Same ramp, but wrapping — good for cycling and polar shaders.
+// Same ramp, but wrapping - good for cycling and polar shaders.
 fn st_paletteCyclic(t : f32) -> vec3f {
   let x = fract(t);
   let tri = 1.0 - abs(x * 2.0 - 1.0);
@@ -245,7 +245,7 @@ fn st_post(color : vec3f, uv : vec2f) -> vec4f {
 // tunnel
 // ---------------------------------------------------------------------------
 
-// Tunnel — a raymarched corridor with emissive rings and distance fog.
+// Tunnel - a raymarched corridor with emissive rings and distance fog.
 
 // The corridor centre wanders as you fly down it. Keep the amplitude well
 // under the radius, or the ray leaves the tube before it has travelled.
@@ -297,7 +297,7 @@ fn sceneSdf(pos : vec3f, radius : f32, ribs : f32) -> f32 {
   let theta = atan2(q.y, q.x);
 
   // Wall texture in tunnel space: seams around, plates along. Both are thin
-  // lines on a dark wall — wide bands read as a kaleidoscope, not a corridor.
+  // lines on a dark wall - wide bands read as a kaleidoscope, not a corridor.
   let seams = 1.0 - smoothstep(0.0, 0.16, abs(fract(theta / TAU * 8.0) - 0.5) * 2.0);
   let plates = 1.0 - smoothstep(0.0, 0.2, abs(fract(pos.z * 0.9) - 0.5) * 2.0);
   let grime = st_fbm2(vec2f(theta * 2.4, pos.z * 0.7), 3);

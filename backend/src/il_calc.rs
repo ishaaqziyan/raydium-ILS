@@ -47,7 +47,7 @@ impl Position {
     /// balanced-deposit rule at entry.
     ///
     /// For ClmmInRange, entry_price must fall within [price_lower,
-    /// price_upper] — the MVP only simulates positions opened in-range.
+    /// price_upper] - the MVP only simulates positions opened in-range.
     pub fn new(curve: Curve, entry_price: f64, initial_value: f64) -> Self {
         assert!(entry_price > 0.0, "entry_price must be positive");
         assert!(initial_value > 0.0, "initial_value must be positive");
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn clmm_in_range_amplifies_il_versus_constant_product() {
         // Same entry conditions; a tight range should show *more* IL than
-        // full-range (constant product) for the same price move — this is
+        // full-range (constant product) for the same price move - this is
         // the core teaching point of concentrated liquidity.
         let cp_pos = Position::new(Curve::ConstantProduct, 100.0, 1000.0);
         let clmm_pos = Position::new(

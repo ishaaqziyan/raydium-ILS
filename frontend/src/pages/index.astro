@@ -41,8 +41,8 @@ import BaseLayout from "../layouts/BaseLayout.astro";
           id="range-select"
           class="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100 focus:border-sky-500 focus:outline-none sm:px-3 sm:py-2 sm:text-base"
         >
-          <option value="7">7 days</option>
-          <option value="30" selected>30 days</option>
+          <option value="7" selected>7 days</option>
+          <option value="30">30 days</option>
           <option value="90">90 days</option>
         </select>
       </label>
@@ -128,6 +128,7 @@ import BaseLayout from "../layouts/BaseLayout.astro";
     const summaryPanel = document.getElementById("summary-panel") as HTMLElement;
     const summaryHeadline = document.getElementById("summary-headline") as HTMLParagraphElement;
     const summaryDetail = document.getElementById("summary-detail") as HTMLParagraphElement;
+    let activeRun = 0;
 
     populatePoolSelect(poolSelect);
 
@@ -166,6 +167,7 @@ import BaseLayout from "../layouts/BaseLayout.astro";
     }
 
     async function run() {
+      const runId = ++activeRun;
       const poolId = poolSelect.value;
       const days = Number(rangeSelect.value) as 7 | 30 | 90;
       const depositUsd = Number(depositInput.value);
@@ -180,7 +182,12 @@ import BaseLayout from "../layouts/BaseLayout.astro";
       setStatus("Fetching real on-chain history from Helius: first run for a range can take a few minutes…");
 
       try {
-        const data = await fetchIlSeries(poolId, days, depositUsd);
+        const data = await fetchIlSeries(poolId, days, depositUsd, (refreshed) => {
+          if (runId !== activeRun) return;
+          renderIlChart(chartCanvas, refreshed.points);
+          renderSummary(refreshed);
+          setStatus("Chart refreshed with current on-chain history.");
+        });
         renderIlChart(chartCanvas, data.points);
         renderSummary(data);
         setStatus(`Loaded ${data.points.length} snapshots.`);

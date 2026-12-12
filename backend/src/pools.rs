@@ -1,16 +1,16 @@
-//! Fixed pool list for MVP scope — user picks from this dropdown, no
+//! Fixed pool list for MVP scope - user picks from this dropdown, no
 //! arbitrary pool address input. Every pool below was decoded live from its
 //! on-chain Raydium AMM v4 account (`LiquidityStateV4` layout: baseVault @
 //! byte 336, quoteVault @ 368, baseMint @ 400, quoteMint @ 432, decimals @
 //! 32/40), verified to be owned by the AMM v4 program
 //! (`675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8`) rather than Raydium's
 //! Stable-swap or newer CPMM programs (which share the "standard" pool type
-//! label in Raydium's API but use different account layouts entirely — two
+//! label in Raydium's API but use different account layouts entirely - two
 //! candidate pools decoded as garbage before this check caught them), and
 //! cross-checked against Raydium's public v3 API and Jupiter's token search
 //! for mint/symbol accuracy. Selected from real AMM v4 pools with
 //! meaningful on-chain liquidity (TVL > $6k at decode time) so each has
-//! actual swap history to replay — a handful of very well-known pairs
+//! actual swap history to replay - a handful of very well-known pairs
 //! (JitoSOL/SOL, WBTC/*, PYTH/USDC) have migrated entirely to CLMM or CPMM
 //! and have no live AMM v4 pool left, so they're not in this list.
 //!
@@ -19,12 +19,12 @@
 //! comparison). Their account layout is Raydium's `PoolState` (program
 //! `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK`): tokenMint0 @ byte 73,
 //! tokenMint1 @ 105, tokenVault0 @ 137, tokenVault1 @ 169, decimals @
-//! 233/234, tickSpacing @ 235, sqrtPriceX64 @ 253, tickCurrent @ 269 —
+//! 233/234, tickSpacing @ 235, sqrtPriceX64 @ 253, tickCurrent @ 269 -
 //! verified live by byte-searching the raw account data for the known SOL
 //! and USDC mint pubkeys (found at exactly 73/105) rather than trusting
 //! struct-layout memory, then cross-checking the price implied by
 //! `sqrtPriceX64` against the price implied by `tickCurrent`
-//! (`1.0001^tick`) — two independent fields in the same account that
+//! (`1.0001^tick`) - two independent fields in the same account that
 //! should always agree, and did (within rounding). Per the architecture
 //! doc's MVP scope, each CLMM pool's tick range is fixed at decode time
 //! (±20% of spot price then), not user-selectable.

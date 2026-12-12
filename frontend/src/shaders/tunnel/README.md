@@ -26,7 +26,7 @@ The canvas fills its parent, so give the parent a size.
 
 ## This preset
 
-_None — this preset uses the catalogue defaults._
+_None - this preset uses the catalogue defaults._
 
 ## Controls
 
@@ -53,7 +53,7 @@ _None — this preset uses the catalogue defaults._
 
 ## Rendering cost
 
-Heavy. A raymarch or escape-time loop per pixel — cap the pixel ratio, or keep it to a card rather than a fullscreen background.
+Heavy. A raymarch or escape-time loop per pixel - cap the pixel ratio, or keep it to a card rather than a fullscreen background.
 
 The runtime shares one GPU context and one frame loop across every canvas on a
 page, and stops drawing when nothing is animating. Use `play="visible"` (the
@@ -72,7 +72,7 @@ import { setBadge } from "shadertown";
 setBadge(false);
 ```
 
-Call it at module scope, where the server and the browser both run it — inside
+Call it at module scope, where the server and the browser both run it - inside
 an effect it draws a badge and then removes it. `<ShaderCanvas badge={false} />`
 does the same for one canvas.
 
