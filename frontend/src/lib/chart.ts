@@ -15,7 +15,7 @@ import type { IlPoint } from "./api";
 Chart.register(LineController, LineElement, PointElement, LinearScale, TimeScale, Tooltip, Legend);
 
 // Chart.js renders text on canvas, not the DOM, so it doesn't inherit the
-// page's CSS font — set it explicitly to match.
+// page's CSS font - set it explicitly to match.
 Chart.defaults.font.family =
   "'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif";
 

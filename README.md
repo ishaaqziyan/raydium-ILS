@@ -60,13 +60,12 @@ npx astro dev
 Without Doppler, export `HELIUS_API_KEY` yourself before running the
 backend.
 
-**First request for any given pool/range is slow-ish** : it's pulling real
-on-chain history live, no indexer running in the background (by design; see
-the architecture doc's MVP scope). 
-A 30-day/6-hour-bucket pull takes on the
-order of a minute; repeat requests for the same pool/range hit an in-memory
-cache and return in milliseconds. See the walkthrough for why this took a
-few tries to get fast.
+The first request for a pool/range pulls real on-chain history from Helius;
+there is no background indexer (by design; see the architecture doc's MVP
+scope). The defaults use six-hour samples for 7 days and daily samples for
+30 and 90 days. The browser keeps a successful chart for 24 hours and shows
+it immediately on return while refreshing it in the background. The backend
+also caches fetched history in memory for the current process.
 
 ## Repo layout
 

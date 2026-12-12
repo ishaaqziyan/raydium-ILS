@@ -14,7 +14,7 @@ RUN touch src/main.rs && cargo build --release
 
 # reqwest's rustls-tls feature bundles Mozilla's root store via
 # webpki-roots at compile time, so the app itself needs no
-# ca-certificates package to make HTTPS calls to Helius — but the
+# ca-certificates package to make HTTPS calls to Helius - but the
 # Doppler CLI (installed below) does, to fetch secrets at boot.
 FROM debian:bookworm-slim AS runtime
 WORKDIR /app

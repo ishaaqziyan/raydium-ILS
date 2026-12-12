@@ -1,0 +1,59 @@
+shadertown - Chladni
+Free shader licence
+Issued: 2026-12-12
+
+1. GRANT
+
+   shadertown grants you a perpetual, worldwide, non-exclusive, royalty-free
+   licence to use, modify and embed this shader source in an unlimited number
+   of personal and commercial projects, including projects you deliver to
+   clients. No account and no payment is required.
+
+   This grant is conditional on clause 2.
+
+2. CREDIT
+
+   The runtime draws a small link in a corner of each canvas, naming shadertown
+   and pointing to the page of the shader on screen. While you rely on clause 1
+   you must:
+
+     a. leave the credit visible wherever the shader is displayed;
+     b. leave it as a working link, with its text and destination unchanged;
+     c. not obscure, cover, crop, or reduce its size or opacity, whether by
+        styling, by overlaying another element, or otherwise.
+
+   You may place the credit in any of the four corners of the canvas, so that
+   it need not conflict with your own interface. See
+   https://www.shadertown.com/docs/badge.
+
+   The credit is removed by a single documented call. Making that call while
+   relying on clause 1 is a breach of this licence. A paid licence lifts the
+   condition entirely: https://www.shadertown.com/pricing.
+
+3. RESTRICTIONS
+
+   You may not resell, sublicense or redistribute this shader source as source,
+   publish it in a publicly accessible location, or include it in a template,
+   theme, component library, catalogue, or any product whose principal purpose
+   is to distribute shaders, assets or templates. Modifying it does not lift
+   these restrictions on the result.
+
+   Ship it inside your product, not as the product.
+
+4. TERM
+
+   Clause 1 does not expire and cannot be withdrawn while you meet clause 2.
+   This licence ends if you breach clause 2 or clause 3 and do not correct the
+   breach within 30 days of being told about it.
+
+5. NO WARRANTY
+
+   The shader is provided as is, without warranty of any kind. The authors are
+   not liable for any claim or damage arising from its use.
+
+6. THE RUNTIME
+
+   The shadertown runtime is MIT licensed and is not covered by this file. It
+   performs no licence check and makes no request to shadertown at runtime.
+
+Full terms: https://www.shadertown.com/license

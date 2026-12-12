@@ -3,32 +3,32 @@
 //! Approach: for each target timestamp, binary-search (via slot-time
 //! estimation + `getBlockTime` correction) the Solana slot nearest that
 //! moment. Pull that block in `transactionDetails: "signatures"` mode
-//! (tiny payload — just a signature list) purely to get *any* signature
+//! (tiny payload - just a signature list) purely to get *any* signature
 //! anchored at that point in time, then hand that signature to
-//! `getSignaturesForAddress(vault, { before: seed })` — Helius's own
-//! per-account index — to jump straight to the nearest real transaction
+//! `getSignaturesForAddress(vault, { before: seed })` - Helius's own
+//! per-account index - to jump straight to the nearest real transaction
 //! that actually touches the vault. `getTransaction` on that single
 //! signature gives `meta.preTokenBalances`/`postTokenBalances`; the *change*
 //! in each vault's balance during that one transaction is that swap's
 //! executed price, which works as a real point-in-time price sample for
 //! both AMM v4 and CLMM pools without decoding either program's swap
-//! instruction data — see `extract_snapshot_from_tx` for why the delta
+//! instruction data - see `extract_snapshot_from_tx` for why the delta
 //! (not the raw balance ratio) is required for CLMM correctness.
 //!
 //! Two earlier approaches were tried and rejected:
 //! - `getSignaturesForAddress` walked back from *now* (the doc's original
-//!   plan): doesn't scale for a pool this busy — SOL/USDC's vault sees on
+//!   plan): doesn't scale for a pool this busy - SOL/USDC's vault sees on
 //!   the order of 10+ tx/sec, so paginating signatures only reached ~12
 //!   hours of history in 500 pages.
 //! - `getBlock` with full transaction scanning, checking every tx in the
 //!   block for one that references the vault: technically correct but slow
-//!   in practice — a Solana block can have 2000+ transactions and only a
+//!   in practice - a Solana block can have 2000+ transactions and only a
 //!   handful (sometimes zero) actually touch any one pool's vault, so most
 //!   of each multi-MB block download was wasted.
 //!
 //! Seeding the address-indexed lookup near the right time (rather than
 //! either extreme) keeps the RPC call count per sample small and each
-//! payload tiny — a signature list, then one single-transaction fetch.
+//! payload tiny - a signature list, then one single-transaction fetch.
 
 use futures::stream::{self, StreamExt};
 use serde::Deserialize;
@@ -47,7 +47,7 @@ static RPC_PERMITS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(6));
 
 /// Helius's free-tier cap is 10 req/s. Paced to 9/s (a hair under) so
 /// requests are spread evenly instead of bursting up to the limit and
-/// drawing 429s — a burst-then-backoff pattern costs far more wall-clock
+/// drawing 429s - a burst-then-backoff pattern costs far more wall-clock
 /// time than steady pacing, since each 429 pays an exponential retry
 /// delay on top of the request it was going to make anyway.
 static RATE_LIMITER: LazyLock<RateLimiter> =
@@ -104,7 +104,7 @@ struct RpcError {
     message: String,
 }
 
-/// `transactionDetails: "signatures"` — the lightest possible block payload,
+/// `transactionDetails: "signatures"` - the lightest possible block payload,
 /// used only to anchor a `getSignaturesForAddress` lookup at a point in time.
 #[derive(Deserialize)]
 struct BlockSignatures {
@@ -272,25 +272,26 @@ async fn try_get_transaction(
     rpc_call::<Option<TransactionResult>>(client, rpc_url, "getTransaction", params).await.ok().flatten()
 }
 
-/// Average Solana slot duration, used only to seed the initial slot guess;
-/// corrected below via a few `getBlockTime` probes.
+/// Fallback slot duration, used to locate the first calibration slot.
 const AVG_SLOT_SECONDS: f64 = 0.45;
 
-/// Estimate the slot nearest `target_time`, refining an initial linear guess
-/// with a handful of `getBlockTime` round trips (skipped slots are probed
-/// forward a few positions since they have no block time of their own).
+/// Estimate the slot nearest `target_time`. `slot_seconds` is calibrated over
+/// the requested history range so each sample needs only a couple of probes,
+/// rather than repeatedly correcting the original global-average guess.
 async fn find_slot_for_timestamp(
     client: &reqwest::Client,
     rpc_url: &str,
     target_time: i64,
-    current_slot: u64,
-    current_time: i64,
+    anchor_slot: u64,
+    anchor_time: i64,
+    slot_seconds: f64,
+    max_corrections: usize,
 ) -> u64 {
-    let mut estimate =
-        current_slot as i64 - ((current_time - target_time) as f64 / AVG_SLOT_SECONDS) as i64;
+    let mut estimate = anchor_slot as i64
+        + ((target_time - anchor_time) as f64 / slot_seconds) as i64;
     estimate = estimate.max(1);
 
-    for _ in 0..8 {
+    for _ in 0..max_corrections {
         let mut probed = None;
         for offset in 0..5i64 {
             let slot = (estimate + offset).max(1) as u64;
@@ -304,7 +305,7 @@ async fn find_slot_for_timestamp(
         if diff.abs() < 30 {
             return slot;
         }
-        estimate -= (diff as f64 / AVG_SLOT_SECONDS) as i64;
+        estimate -= (diff as f64 / slot_seconds) as i64;
         estimate = estimate.max(1);
     }
 
@@ -312,8 +313,8 @@ async fn find_slot_for_timestamp(
 }
 
 /// Price for this snapshot is the *executed* price of the swap found at
-/// this point in time — the ratio of how much each vault's balance actually
-/// moved in this transaction — not the ratio of the vaults' absolute
+/// this point in time - the ratio of how much each vault's balance actually
+/// moved in this transaction - not the ratio of the vaults' absolute
 /// balances.
 ///
 /// Those are the same thing for a constant-product (AMM v4) pool, since its
@@ -321,8 +322,8 @@ async fn find_slot_for_timestamp(
 /// for a CLMM pool: its vaults hold liquidity spread across many tick
 /// ranges, most of it out of range at any given price, so the raw balance
 /// ratio has no clean relationship to spot price. The executed-delta
-/// approach sidesteps that entirely — and works identically for both curve
-/// types — without needing to decode the CLMM pool's `sqrtPriceX64` state
+/// approach sidesteps that entirely - and works identically for both curve
+/// types - without needing to decode the CLMM pool's `sqrtPriceX64` state
 /// (which, being current-only, can't be read historically through plain
 /// RPC anyway).
 fn extract_snapshot_from_tx(tx: &TransactionResult, pool: &PoolConfig) -> Option<ReserveSnapshot> {
@@ -352,7 +353,7 @@ fn extract_snapshot_from_tx(tx: &TransactionResult, pool: &PoolConfig) -> Option
 
 /// Find a signature to anchor a `before`-scoped `getSignaturesForAddress`
 /// call, by locating any signature in a block near `start_slot` (probing a
-/// handful of nearby slots in case of skips — a signatures-only block fetch
+/// handful of nearby slots in case of skips - a signatures-only block fetch
 /// is cheap, so this is a light preamble to the real lookup below).
 async fn find_seed_signature(client: &reqwest::Client, rpc_url: &str, start_slot: u64) -> Option<String> {
     const MAX_OFFSET: i64 = 20;
@@ -375,12 +376,12 @@ async fn find_seed_signature(client: &reqwest::Client, rpc_url: &str, start_slot
 /// that slot, then walk `getSignaturesForAddress` on the vault (Helius's own
 /// account index) backward from there, and take the *median* executed
 /// price across every candidate that actually carries both vaults'
-/// balances (some referencing transactions — e.g. aggregator routes —
+/// balances (some referencing transactions - e.g. aggregator routes -
 /// mention the vault without changing its balance, and are skipped).
 ///
 /// A single-transaction price is noisy: one thin, high-slippage swap can
 /// print a wildly off-market execution price (an early version of this
-/// pipeline hit exactly this — one outlier trade briefly implied a ~40%
+/// pipeline hit exactly this - one outlier trade briefly implied a ~40%
 /// price spike that doesn't appear anywhere else in the surrounding
 /// history, and fed straight into an obviously-wrong IL spike). The median
 /// across several nearby candidates is a standard, minimal fix for
@@ -429,6 +430,32 @@ pub async fn fetch_reserve_history(
 
     let interval_seconds = interval_hours * 3_600;
     let lookback_seconds = lookback_days * 86_400;
+    let anchor_time = now - lookback_seconds;
+
+    // Calibrate the average slot duration over this exact history window.
+    // A fixed 0.45s estimate drifts by many slots over weeks, causing several
+    // sequential getBlockTime probes for every sample.
+    let rough_anchor_slot = (current_slot as i64
+        - ((current_time - anchor_time) as f64 / AVG_SLOT_SECONDS) as i64)
+        .max(1) as u64;
+    let anchor_slot = find_slot_for_timestamp(
+        client,
+        rpc_url,
+        anchor_time,
+        rough_anchor_slot,
+        anchor_time,
+        AVG_SLOT_SECONDS,
+        8,
+    )
+    .await;
+    let elapsed_slots = current_slot.saturating_sub(anchor_slot).max(1);
+    let elapsed_seconds = current_time.saturating_sub(anchor_time).max(1) as f64;
+    let calibrated_slot_seconds = elapsed_seconds / elapsed_slots as f64;
+    let slot_seconds = if (0.3..=0.6).contains(&calibrated_slot_seconds) {
+        calibrated_slot_seconds
+    } else {
+        AVG_SLOT_SECONDS
+    };
 
     let mut targets = Vec::new();
     let mut t = now;
@@ -438,18 +465,25 @@ pub async fn fetch_reserve_history(
     }
     targets.sort_unstable();
 
-    // Each bucket is an independent lookup — fan out with bounded
+    // Each bucket is an independent lookup - fan out with bounded
     // concurrency rather than walking targets one at a time, since wall
     // time here is network round-trip latency, not CPU work. Safe to raise
-    // above the global RPC_PERMITS cap — that semaphore, not this constant,
+    // above the global RPC_PERMITS cap - that semaphore, not this constant,
     // is what actually bounds in-flight Helius requests.
     const CONCURRENCY: usize = 16;
 
     let mut snapshots: Vec<ReserveSnapshot> = stream::iter(targets)
         .map(|target_time| async move {
-            let slot =
-                find_slot_for_timestamp(client, rpc_url, target_time, current_slot, current_time)
-                    .await;
+            let slot = find_slot_for_timestamp(
+                client,
+                rpc_url,
+                target_time,
+                anchor_slot,
+                anchor_time,
+                slot_seconds,
+                2,
+            )
+            .await;
             find_reserve_near_slot(client, rpc_url, pool, slot).await
         })
         .buffer_unordered(CONCURRENCY)

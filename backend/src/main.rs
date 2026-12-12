@@ -13,18 +13,21 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tower_http::cors::CorsLayer;
 
 const DEFAULT_DEPOSIT_USD: f64 = 10_000.0;
+const HISTORY_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 
-/// (pool id, days, interval_hours) — deposit isn't part of the key since it
+/// (pool id, days, interval_hours) - deposit isn't part of the key since it
 /// only affects the local IL math below, not the on-chain history fetch.
 /// Keeping history cached separately from deposit means changing the
 /// deposit amount recomputes instantly instead of re-hitting Helius.
 type HistoryCacheKey = (String, i64, i64);
+type CachedHistory = (Instant, Arc<Vec<history::ReserveSnapshot>>);
 
-/// Deliberately takes no deposit argument — that's the entire point of the
+/// Deliberately takes no deposit argument - that's the entire point of the
 /// split. A cache key built from just (pool, days, interval) means any
 /// deposit value looked up right after reuses the same cached history.
 fn history_cache_key(pool_id: &str, days: i64, interval_hours: i64) -> HistoryCacheKey {
@@ -35,9 +38,9 @@ fn history_cache_key(pool_id: &str, days: i64, interval_hours: i64) -> HistoryCa
 struct AppState {
     client: reqwest::Client,
     rpc_url: String,
-    // No persistent DB — doc section 5 — history cached in memory per
+    // No persistent DB - doc section 5 - history cached in memory per
     // pool/range for repeated requests during a session.
-    history_cache: Arc<Mutex<HashMap<HistoryCacheKey, Arc<Vec<history::ReserveSnapshot>>>>>,
+    history_cache: Arc<Mutex<HashMap<HistoryCacheKey, CachedHistory>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,14 +80,19 @@ async fn get_il_series(
         return Err(ApiError(StatusCode::BAD_REQUEST, "days must be 7, 30, or 90".into()));
     }
     let interval_hours = params.interval_hours.unwrap_or(match params.days {
-        7 => 3,
-        30 => 6,
-        _ => 12,
+        7 => 6,
+        _ => 24,
     });
     let deposit_usd = params.deposit_usd.unwrap_or(DEFAULT_DEPOSIT_USD);
 
     let history_key = history_cache_key(pool.id, params.days, interval_hours);
-    let cached_history = state.history_cache.lock().unwrap().get(&history_key).cloned();
+    let cached_history = state
+        .history_cache
+        .lock()
+        .unwrap()
+        .get(&history_key)
+        .filter(|(fetched_at, _)| fetched_at.elapsed() < HISTORY_CACHE_TTL)
+        .map(|(_, history)| history.clone());
     let reserve_history = match cached_history {
         Some(history) => history,
         None => {
@@ -98,7 +106,11 @@ async fn get_il_series(
             .await
             .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("history fetch failed: {e}")))?;
             let fetched = Arc::new(fetched);
-            state.history_cache.lock().unwrap().insert(history_key, fetched.clone());
+            state
+                .history_cache
+                .lock()
+                .unwrap()
+                .insert(history_key, (Instant::now(), fetched.clone()));
             fetched
         }
     };
@@ -117,7 +129,7 @@ async fn get_il_series(
         pools::CurveKind::AmmV4 => il_calc::Curve::ConstantProduct,
         pools::CurveKind::Clmm { price_lower, price_upper } => {
             // Position::new asserts entry_price is in-range and panics
-            // otherwise — check first so a price that's drifted outside
+            // otherwise - check first so a price that's drifted outside
             // this CLMM pool's fixed range (decoded at a fixed point in
             // time) returns a clear error instead of a crashed request.
             if entry_price < price_lower || entry_price > price_upper {
@@ -125,7 +137,7 @@ async fn get_il_series(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     format!(
                         "entry price {entry_price:.4} at the start of this range falls outside \
-                         {}'s fixed CLMM tick range [{price_lower:.4}, {price_upper:.4}] — try a \
+                         {}'s fixed CLMM tick range [{price_lower:.4}, {price_upper:.4}] - try a \
                          shorter range",
                         pool.label
                     ),
@@ -178,7 +190,7 @@ mod cache_split_tests {
         ReserveSnapshot { timestamp: 0, price }
     }
 
-    // The cache key function takes no deposit argument at all — this is
+    // The cache key function takes no deposit argument at all - this is
     // the actual enforcement of the split, checked at compile time. These
     // tests cover the *behavioral* half: that the resulting keys collide
     // or differ the way callers rely on.
@@ -213,19 +225,19 @@ mod cache_split_tests {
 
     #[test]
     fn cache_hit_on_second_lookup_with_same_key_returns_same_history_without_refetching() {
-        let cache: Arc<Mutex<HashMap<HistoryCacheKey, Arc<Vec<ReserveSnapshot>>>>> =
+        let cache: Arc<Mutex<HashMap<HistoryCacheKey, CachedHistory>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let key = history_cache_key("pool", 7, 3);
         let history = Arc::new(vec![snapshot(100.0), snapshot(110.0)]);
 
-        cache.lock().unwrap().insert(key.clone(), history.clone());
+        cache.lock().unwrap().insert(key.clone(), (Instant::now(), history.clone()));
 
         // Two independent "requests" with different deposit amounts both
-        // look up the same history_key — deposit was never part of it —
+        // look up the same history_key - deposit was never part of it -
         // and should both hit the cache and observe the identical Arc
         // (no clone of the underlying Vec, no refetch).
-        let first_lookup = cache.lock().unwrap().get(&key).cloned();
-        let second_lookup = cache.lock().unwrap().get(&key).cloned();
+        let first_lookup = cache.lock().unwrap().get(&key).map(|(_, value)| value.clone());
+        let second_lookup = cache.lock().unwrap().get(&key).map(|(_, value)| value.clone());
 
         let first_lookup = first_lookup.expect("expected cache hit");
         let second_lookup = second_lookup.expect("expected cache hit");
@@ -235,7 +247,7 @@ mod cache_split_tests {
 
     #[test]
     fn cache_miss_when_key_absent() {
-        let cache: Arc<Mutex<HashMap<HistoryCacheKey, Arc<Vec<ReserveSnapshot>>>>> =
+        let cache: Arc<Mutex<HashMap<HistoryCacheKey, CachedHistory>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let key = history_cache_key("pool", 7, 3);
 

@@ -1,4 +1,4 @@
-// Fixed pool list — mirrors the backend's pools.rs fixed list. MVP scope:
+// Fixed pool list - mirrors the backend's pools.rs fixed list. MVP scope:
 // user picks from this dropdown, no arbitrary pool address input.
 
 export interface PoolOption {
